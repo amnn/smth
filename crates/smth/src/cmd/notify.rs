@@ -12,10 +12,10 @@ use futures::future::OptionFuture;
 use futures::join;
 
 use crate::cmd::custom;
-use crate::cmd::tmux;
 use crate::cmd::tmux::ClientSnapshot;
+use crate::cmd::tmux::Tmux;
 use crate::config::NotificationConfig;
-use crate::model::agent::AgentState;
+use crate::model::agent;
 
 /// Maximum number of Unicode scalar values retained in notification text.
 const MAX_TEXT_CHARS: usize = 160;
@@ -30,7 +30,7 @@ struct Target<'a> {
 impl<'a> Target<'a> {
     /// Fetch the socket path and owning session for a pane.
     async fn new(pane: &'a str) -> anyhow::Result<Self> {
-        let (socket, session) = join!(tmux::socket_path(), tmux::pane_session(pane));
+        let (socket, session) = join!(Tmux::socket_path(), Tmux::pane_session(pane));
         Ok(Self {
             socket: socket?,
             pane,
@@ -52,7 +52,7 @@ pub async fn clear(command: &[custom::Cmd], pane: &str) -> anyhow::Result<()> {
 pub async fn send(
     config: &NotificationConfig,
     pane: &str,
-    state: AgentState,
+    state: agent::State,
     title: Option<&str>,
     summary: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -64,7 +64,7 @@ pub async fn send(
         .then(|| Target::new(pane))
         .into();
 
-    let (clients, target) = join!(tmux::client_snapshot(), target);
+    let (clients, target) = join!(Tmux::client_snapshot(), target);
     let clients = clients?;
     let target = target.transpose()?;
 
@@ -126,7 +126,7 @@ async fn send_command(
     config: &NotificationConfig,
     clients: &ClientSnapshot,
     target: &Target<'_>,
-    state: AgentState,
+    state: agent::State,
     title: Option<&str>,
     summary: Option<&str>,
 ) -> anyhow::Result<()> {

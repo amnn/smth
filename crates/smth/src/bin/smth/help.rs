@@ -188,7 +188,7 @@ fn write_config_help<W: Write>(w: &mut Writer<W>) -> io::Result<()> {
     w.def(
         "notification.clear",
         "Optional command arguments run after every agent idle, running, or exit update, including \
-         repeated updates. On exit, state metadata is removed before clearing. An empty command \
+         repeated updates. Runs after updating agent metadata. An empty command \
          disables clearing. Failures never fail metadata updates. Clearing does not enable \
          notification delivery. Strings interpolate the {pane} variable.",
     )?;

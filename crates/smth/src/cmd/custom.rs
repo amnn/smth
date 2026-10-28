@@ -32,16 +32,22 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    /// Render an argument vector, interpolating variables and shell-quoting nested arrays.
+    /// A string becomes one argument without shell splitting; an array supplies its children.
+    /// Returns an error if an argument within a nested array contains a NUL byte.
+    pub fn args(&self, variables: &BTreeMap<&str, &str>) -> anyhow::Result<Vec<String>> {
+        match self {
+            Self::String(_) => Ok(vec![self.render(variables)?]),
+            Self::Array(nodes) => nodes.iter().map(|node| node.render(variables)).collect(),
+        }
+    }
+
     /// Render this argument using arbitrary variable names and recursively quote nested commands.
     pub fn render(&self, variables: &BTreeMap<&str, &str>) -> anyhow::Result<String> {
         match self {
             Self::String(value) => Ok(interpolate(value, variables)),
-            Self::Array(nodes) => {
-                let values = nodes
-                    .iter()
-                    .map(|node| node.render(variables))
-                    .collect::<anyhow::Result<Vec<_>>>()?;
-
+            Self::Array(_) => {
+                let values = self.args(variables)?;
                 shlex::try_join(values.iter().map(|s| s.as_str()))
                     .context("custom command contains a NUL byte")
             }
@@ -110,6 +116,53 @@ mod tests {
     #[derive(serde::Deserialize)]
     struct Config {
         command: Vec<Cmd>,
+    }
+
+    #[test]
+    fn args_accept_an_empty_array() {
+        assert!(
+            Cmd::Array(vec![])
+                .args(&BTreeMap::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn args_preserve_outer_arguments_and_quote_nested_commands() {
+        let message = "it's {pane}; $(not-run)";
+        let variables = BTreeMap::from([("message", message)]);
+        let command = Cmd::Array(vec![
+            Cmd::String("--command".to_owned()),
+            Cmd::String("{message}".to_owned()),
+            Cmd::String(String::new()),
+            Cmd::Array(vec![
+                Cmd::String("inner".to_owned()),
+                Cmd::String("{message}".to_owned()),
+            ]),
+        ]);
+
+        let arguments = command.args(&variables).unwrap();
+        assert_eq!(&arguments[..3], ["--command", message, ""]);
+        assert_eq!(shlex::split(&arguments[3]).unwrap(), ["inner", message]);
+    }
+
+    #[test]
+    fn args_reject_nul_bytes_in_nested_commands() {
+        let command = Cmd::Array(vec![Cmd::Array(vec![Cmd::String(
+            "contains\0nul".to_owned(),
+        )])]);
+        let error = command.args(&BTreeMap::new()).unwrap_err();
+        assert_eq!(error.to_string(), "custom command contains a NUL byte");
+    }
+
+    #[test]
+    fn args_treat_a_string_as_one_argument() {
+        let command = Cmd::String("two words; $(not-run)".to_owned());
+        assert_eq!(
+            command.args(&BTreeMap::new()).unwrap(),
+            ["two words; $(not-run)"]
+        );
     }
 
     #[test]

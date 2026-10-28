@@ -1,0 +1,250 @@
+---
+source: crates/smth/tests/test.rs
+expression: output
+input_file: crates/smth/tests/cases/cli/visit-attention.md
+---
+# Visit attention on session entry
+
+The `work` session has two panes: A (`work:0.0`) and B (`work:0.1`). Each runs
+`cat` to keep it open. Setting `TMUX_PANE` to pane A's address lets us run
+`smth agent waiting` on its behalf.
+
+The checks below show that the client is still in `runner:0.0` and pane A's first
+update is `waiting 1`. Because the agent in pane A needs attention, `work` sorts
+ahead of `runner` despite coming after it alphabetically.
+
+    :b jj tmux cat (available)
+    :t rename-session -t 0 runner (success)
+    :t new-session -d -s work cat (success)
+    :t split-window -d -t work:0 cat (success)
+    :v RUNNER=$TMUX_PANE
+    :e TMUX_PANE=work:0.0
+    :$ smth agent waiting (exit: 0)
+    :e TMUX_PANE=$RUNNER
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+runner:0.0
+```
+
+    :t show-options -pqv -t work:0.0 @smth.agent.state (success)
+
+```
+waiting 1
+```
+
+    :$ smth --no-base --filter --order '-attn +name' (exit: 0)
+
+```stdout
+work
+runner
+```
+
+Switch to work through smth. The client must move to pane A (`work:0.0`), and
+its agent record must become `waiting 1 .`. Each `wait-for` below waits for the
+smth command to finish; the location and metadata queries check its effect.
+
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.0
+```
+
+    :t show-options -pqv -t work:0.0 @smth.agent.state (success)
+
+```
+waiting 1 .
+```
+
+Select pane B directly in tmux and check that the client is in `work:0.1`. Leave
+for runner, then return through smth. The agent in pane A is still waiting, but
+its update has already been acknowledged. No agent needs attention, so returning
+through smth should leave pane B selected.
+
+    :t select-pane -t work:0.1 (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.1
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.1
+```
+
+Publishing `waiting` again changes pane A's record from `waiting 1 .` to
+`waiting 2`, without an intervening `running` update. The next switch must
+select pane A rather than pane B and write `waiting 2 .`. JSON must still count
+one waiting agent, now acknowledged, and omit the attention field.
+
+    :e TMUX_PANE=work:0.0
+    :$ smth agent waiting (exit: 0)
+    :e TMUX_PANE=$RUNNER
+    :t show-options -pqv -t work:0.0 @smth.agent.state (success)
+
+```
+waiting 2
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.0
+```
+
+    :t show-options -pqv -t work:0.0 @smth.agent.state (success)
+
+```
+waiting 2 .
+```
+
+    :$ smth --no-base --json --query work (exit: 0)
+
+```stdout
+[
+  {
+    "name": "work",
+    "tmux": "work",
+    "live": true,
+    "deletable": false,
+    "pending_deletion": false,
+    "flagged": false,
+    "tags": [],
+    "agents": {
+      "waiting": {
+        "acknowledged": 1
+      }
+    }
+  }
+]
+```
+
+With no agent needing attention, sorting falls back to runner before work.
+After returning to runner, `--next -` has no destination and must leave the
+client in `runner:0.0`.
+
+    :$ smth --no-base --filter --order '-attn +name' (exit: 0)
+
+```stdout
+runner
+work
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --next -; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+runner:0.0
+```
+
+Add panes in windows 2 and 10, then give all four panes updates needing attention.
+Pane A advances from sequence 2 to `succeeded 3`; pane B and the pane in window
+10 receive their first updates, `failed 1` and `waiting 1`. Window 2 uses a
+legacy bare `waiting` record. The listing below captures all four starting
+records, without acknowledgement dots.
+
+    :t new-window -d -t work:2 cat (success)
+    :t new-window -d -t work:10 cat (success)
+    :e TMUX_PANE=work:0.0
+    :$ smth agent succeeded (exit: 0)
+    :e TMUX_PANE=work:0.1
+    :$ smth agent failed (exit: 0)
+    :e TMUX_PANE=work:10.0
+    :$ smth agent waiting (exit: 0)
+    :e TMUX_PANE=$RUNNER
+    :t set-option -p -t work:2.0 @smth.agent.state waiting (success)
+    :t list-panes -s -t work -F '#{window_index}.#{pane_index}: #{@smth.agent.state}' (success)
+
+```
+0.0: succeeded 3
+0.1: failed 1
+2.0: waiting
+10.0: waiting 1
+```
+
+The first switch selects pane A (`work:0.0`) by window/pane index. Its record
+becomes `succeeded 3 .`; the other three records must remain unchanged.
+
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.0
+```
+
+    :t list-panes -s -t work -F '#{window_index}.#{pane_index}: #{@smth.agent.state}' (success)
+
+```
+0.0: succeeded 3 .
+0.1: failed 1
+2.0: waiting
+10.0: waiting 1
+```
+
+Leave and return three more times. Each switch acknowledges one update, so the
+next switch skips that pane: first pane B (`work:0.1`), then `work:2.0`, then
+`work:10.0`. This checks pane ordering within window 0 and numeric window
+ordering: 2 before 10, not the reverse order a string comparison would produce.
+The final listing must show all four records acknowledged, including the legacy
+record normalized to `waiting 0 .`.
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:0.1
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:2.0
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+    :t respawn-pane -k -t runner:0.0 'smth --no-base --switch work; tmux wait-for -S entered; cat' (success)
+    :t wait-for entered (success)
+    :t display-message -p '#{client_session}:#{window_index}.#{pane_index}' (success)
+
+```
+work:10.0
+```
+
+    :t list-panes -s -t work -F '#{window_index}.#{pane_index}: #{@smth.agent.state}' (success)
+
+```
+0.0: succeeded 3 .
+0.1: failed 1 .
+2.0: waiting 0 .
+10.0: waiting 1 .
+```
+
+    :t switch-client -t runner (success)
+    :p runner:0.0
+
+---
+vim: set ft=markdown:

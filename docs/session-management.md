@@ -133,8 +133,8 @@ Never-attached sessions are least recent: they come first in ascending recency
 and last in descending recency. With the default stack, live never-attached
 sessions follow live visited sessions but precede non-live repository candidates.
 Two attached sessions tie, regardless of their historical timestamps. Running
-and idle agents, and manual flags alone, do not count as attention; alert count
-and severity are irrelevant.
+and idle agents, acknowledged agent signals, and manual flags alone do not count
+as attention; alert count and severity are irrelevant.
 
 The arrows show the direction in which values **increase on the page**:
 `↓` is ascending (`+`, A–Z or oldest first), and `↑` is descending
@@ -197,10 +197,12 @@ to `--filter` and `--json` output.
 
 ## Open
 
-Select a row and press `enter` to open it. Live sessions are reused, preserving
-running programs; smth prefers the first window with a bell or agent attention.
-A discovered repo or workspace gets a new tmux session in its existing checkout.
-New-session candidates create the required checkout, if any, before starting tmux.
+Select a row and press `enter` to open it. Live sessions are reused,
+preserving running programs; and if they contain panes that need attention,
+smth will switch to the first one in numeric window/pane order. Otherwise it
+preserves the active window and pane. A discovered repo or workspace gets a new
+tmux session in its existing checkout. New-session candidates create the
+required checkout, if any, before starting tmux.
 
 ![Filtering sessions and pressing Enter to switch, open a discovered workspace, or create a new one](assets/session-switching.gif)
 

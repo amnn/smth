@@ -3,49 +3,59 @@
 
 //! Compact lifecycle-state summary shared by session rows and their header.
 
-use std::collections::BTreeMap;
-
 use ratatui::style::Color;
 use ratatui::style::Style;
 use ratatui::style::Stylize as _;
 use ratatui::text::Line;
 use ratatui::text::Span;
 
-use crate::model::agent::AgentState;
+use crate::model::agent;
 
-const STATES: [AgentState; 5] = [
-    AgentState::Waiting,
-    AgentState::Failed,
-    AgentState::Succeeded,
-    AgentState::Running,
-    AgentState::Idle,
+const STATES: [agent::State; 5] = [
+    agent::State::Waiting,
+    agent::State::Failed,
+    agent::State::Succeeded,
+    agent::State::Running,
+    agent::State::Idle,
 ];
 
 /// Render a right-aligned lifecycle summary, or an empty line when no agents are tracked.
 ///
-/// States appear as waiting, failed, succeeded, running, then idle. State text remains undimmed
-/// while separators are dimmed. When `selected`, state colours are pre-inverted so the surrounding
-/// row inversion keeps them in the foreground.
-pub(super) fn summary(summary: &BTreeMap<AgentState, usize>, selected: bool) -> Line<'static> {
+/// States appear as waiting, failed, succeeded, running, then idle. Acknowledged groups and
+/// separators use dimmed default text; pending groups remain bright. When `selected`, state colours are
+/// pre-inverted so the surrounding row inversion keeps them in the foreground.
+pub(super) fn summary(summary: &agent::Summary, selected: bool) -> Line<'static> {
     let mut line = Line::default();
 
     let mut separator = " ";
     for state in STATES {
-        let Some(&count) = summary.get(&state) else {
+        let Some(glyph) = glyph(state) else {
             continue;
         };
 
-        line += Span::raw(separator).dim();
-        separator = " · ";
-
-        let glyph = glyph(state);
-        let text = if count == 1 {
-            glyph.to_owned()
-        } else {
-            format!("{glyph} {count}")
+        let Some(counts) = summary.get(&state) else {
+            continue;
         };
 
-        line += Span::styled(text, style(state, selected));
+        for (count, style) in [
+            (counts.unacknowledged, style(state, selected)),
+            (counts.acknowledged, Style::new().dim()),
+        ] {
+            if count == 0 {
+                continue;
+            }
+
+            line += Span::raw(separator).dim();
+            separator = " · ";
+
+            let text = if count == 1 {
+                glyph.to_owned()
+            } else {
+                format!("{glyph} {count}")
+            };
+
+            line += Span::styled(text, style);
+        }
     }
 
     if separator != " " {
@@ -55,25 +65,26 @@ pub(super) fn summary(summary: &BTreeMap<AgentState, usize>, selected: bool) -> 
     line.right_aligned()
 }
 
-/// Return the fixed glyph for an agent lifecycle state.
-fn glyph(state: AgentState) -> &'static str {
-    match state {
-        AgentState::Waiting => "⏸",
-        AgentState::Failed => "×",
-        AgentState::Succeeded => "✔",
-        AgentState::Running => "▶",
-        AgentState::Idle => "○",
-    }
+/// Return the fixed glyph for a tracked lifecycle state, or none for exit tombstones.
+fn glyph(state: agent::State) -> Option<&'static str> {
+    Some(match state {
+        agent::State::Waiting => "⏸",
+        agent::State::Failed => "×",
+        agent::State::Succeeded => "✔",
+        agent::State::Running => "▶",
+        agent::State::Idle => "○",
+        agent::State::Exit => return None,
+    })
 }
 
 /// Return a lifecycle-state style, pre-inverted when rendered on a selected row.
-fn style(state: AgentState, selected: bool) -> Style {
+fn style(state: agent::State, selected: bool) -> Style {
     let colour = match state {
-        AgentState::Waiting => Color::LightYellow,
-        AgentState::Failed => Color::LightRed,
-        AgentState::Succeeded => Color::LightGreen,
-        AgentState::Running => Color::LightCyan,
-        AgentState::Idle => return Style::new(),
+        agent::State::Waiting => Color::LightYellow,
+        agent::State::Failed => Color::LightRed,
+        agent::State::Succeeded => Color::LightGreen,
+        agent::State::Running => Color::LightCyan,
+        agent::State::Idle | agent::State::Exit => return Style::new(),
     };
 
     if selected {

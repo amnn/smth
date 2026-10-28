@@ -2,7 +2,7 @@
 
 Agent harnesses can publish pane-scoped lifecycle state to `smth`. The picker
 shows that state on live sessions, calls attention to settled or blocked agents,
-and switches directly to a window that needs attention.
+and switches directly to a pane with outstanding attention.
 
 ## Publishing lifecycle state
 
@@ -22,18 +22,24 @@ smth agent exit
 Harnesses can publish `idle`, `running`, `waiting`, `succeeded`, or `failed`.
 These states represent a ready harness, an active run, a run waiting for user
 input, and the two terminal outcomes of a settled run. `exit` stops tracking the
-agent and removes its state.
+agent, retaining an invisible `exit` record so its signal sequence is not reused.
 
 `--title TEXT` and `--summary TEXT` supply one-shot notification text for that
 transition. Neither value is persisted in tmux metadata. Every `idle`, `running`,
 or `exit` update also invokes the configured notification clear command, including
-repeated updates. Clearing runs after publishing the state or removing it on
-`exit`, and failures never make a successful metadata update fail. See
+repeated updates. Clearing runs after publishing the state (including the `exit`
+tombstone), and failures never make a successful metadata update fail. See
 [Notifications][note] to configure delivery and clearing.
 
 `smth agent` writes the state to the `@smth.agent.state` user option on the
-invoking pane, selected through `$TMUX_PANE`. The value remains until the next
-update or `exit`. Inspect it with:
+invoking pane, selected through `$TMUX_PANE`. The value uses the format `state
+[sequence [ . ]]`: absent sequence means 0, and a trailing `.` means the
+signal was acknowledged by smth. For example, `waiting 7` is outstanding and
+`waiting 7 .` is acknowledged. Writers always include the sequence, including
+zero (`idle 0`, `running 0`, `exit 0`); legacy bare names remain
+readable. Each attention publication advances the sequence, including repeated
+identical states; other states retain it (`running 7`, `idle 7`, `exit
+7`). Inspect it with:
 
 ```sh
 tmux show-options -pqv -t "$TMUX_PANE" @smth.agent.state
@@ -56,17 +62,24 @@ regardless of the active filter.
 | Idle      | `○`       | No              |
 
 An indicator appears by itself for one agent, or with a count for multiple
-agents in that state. Indicators and counts remain undimmed while dim middle
-dots separate states, for example `⏸ · × · ✔ 2 · ▶ 3 · ○`. A session may
-contain multiple tracked harnesses as long as each runs in its own pane.
+agents in that state. Acknowledged indicators and counts are dimmed, while
+pending groups remain bright; dim middle dots separate groups. When a state has
+both pending and acknowledged agents, it appears in two separately styled
+groups. A session may contain multiple tracked harnesses as long as each runs
+in its own pane.
 
 ![Agent panes transitioning through lifecycle states][demo]
 
-Waiting, failed, and succeeded agents activate the same attention pip as a tmux
-bell. Succeeded agents remain attention-worthy because they should receive
-another prompt or exit. When switching to a session, `smth` selects the first
-window with either a bell or agent attention before falling back to the
-session's ordinary target.
+Panes containing unacknowledged waiting, failed, and succeeded agents are
+marked as needing attention. When `smth` switches to a session containing a
+pane that needs attention, it will select that pane and its window during the
+switch, acknowledging it in the process. If there are multiple panes needing
+attention, `smth` selects the first one in numeric window/pane order.
+
+Acknowledged agents no longer contribute to a session's attention state, and
+focus will not switch to their pane when switching to their session. Manually
+switching to a session or a pane in it that needs attention will not
+acknowledge that signal.
 
 [demo]: assets/agent-attention.gif
 
