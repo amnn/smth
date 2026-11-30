@@ -194,8 +194,9 @@ Options:
 
   -s, --switch [<SESSION>]
           Ensure a session exists and switch the current tmux client to it. Creation follows
-          --create semantics, and an existing live target opens its first window with a bell or
-          agent attention. Prints the actual tmux name on success.
+          --create semantics. Entry visits one unvisited agent signal or native bell alert in
+          window/pane order, otherwise preserving the active pane. Prints the actual tmux name on
+          success.
 
   -x, --close [<SESSION>]
           Close a matching live tmux session without forgetting or removing any attached workspace.
@@ -292,11 +293,11 @@ Configuration:
                     publication.
   notification.clear  
                     Optional command arguments run after every agent idle,
-                    running, or exit update, including repeated updates. On
-                    exit, state metadata is removed before clearing. An empty
-                    command disables clearing. Failures never fail metadata
-                    updates. Clearing does not enable notification delivery.
-                    Strings interpolate the {pane} variable.
+                    running, or exit update, including repeated updates. Runs
+                    after updating agent metadata. An empty command disables
+                    clearing. Failures never fail metadata updates. Clearing
+                    does not enable notification delivery. Strings interpolate
+                    the {pane} variable.
   notification.notify  
                     Optional command arguments run for the same agent
                     transitions as notification.bell. An empty command disables

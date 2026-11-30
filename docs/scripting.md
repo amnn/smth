@@ -60,6 +60,23 @@ candidates. Configured display glyphs never change JSON or query matching.
 `pending_deletion` reports the checkout's persisted staging marker,
 independently of whether the session is live or manually flagged.
 
+`agents` maps lifecycle states to separate `unacknowledged` and `acknowledged`
+counts, excluding `exit` tombstones. Zero-valued fields are omitted, as are
+states with no agents. For example:
+
+```json
+{
+  "agents": {
+    "succeeded": { "unacknowledged": 1, "acknowledged": 2 },
+    "running": { "unacknowledged": 1 }
+  }
+}
+```
+
+Acknowledgement removes an agent's contribution to `attention` without removing
+its lifecycle count. Unacknowledged idle and running agents do not need
+attention.
+
 Use the `base` and `name` fields together when constructing a lifecycle
 command. Do not substitute a discovery glob or derive a target from the tmux
 name: collision suffixes and repository metadata are resolved independently.
@@ -71,7 +88,7 @@ to switch to the next or previous matching live session. Omitting the operand
 is an error.
 
 `-` is a special tag for sessions needing attention: manual flags, bell
-alerts, or agents waiting, failed, or succeeded. Tags are otherwise independent
+alerts, or unacknowledged agents waiting, failed, or succeeded. Tags are otherwise independent
 of attention signals.
 
 'Next' and 'previous' are relative to the current tmux session and the
@@ -88,8 +105,9 @@ there is no matching session other than the current one, the command succeeds
 without switching or printing anything.
 
 After a successful switch, stdout contains the destination session name.
-Switching selects the first window needing attention, as with a normal session
-switch.
+Switching selects one outstanding attention target, as with a normal session
+switch; already visited agent signals do not redirect entry. See
+[visit semantics](visit-attn-design.md).
 
 Navigation is mutually exclusive with other root actions and rejects
 `--select-1` and `--exit-0`.
@@ -174,8 +192,9 @@ workspaces, and checkout paths. Collisions use the first available `~N` suffix
 uses the first available numeric name (`1`, `2`, and so on). Callers should use
 the printed name.
 
-Switching to an existing live session prefers its first window with a bell or
-agent attention, matching interactive picker behavior.
+Switching to an existing live session prefers one unvisited agent signal or
+native bell alert in numeric window/pane order, matching interactive picker
+behavior. Without an eligible target it preserves the active window and pane.
 
 Add the no-argument `--create-repo` modifier to `--create [NAME]` or
 `--switch [NAME]` to initialize a fresh repository before creating its session.

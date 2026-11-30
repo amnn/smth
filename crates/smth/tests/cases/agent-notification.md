@@ -8,6 +8,9 @@ Interpolated values must remain data through every shell level.
 Enable tmux bell monitoring and configure notification commands to append to
 files. The nested shell command records interpolated notification fields; the
 clear command records the pane's published state, exposing update ordering.
+Attention publications advance the optional sequence suffix; running, idle, and
+exit retain it. Notification decisions use lifecycle alone, ignoring both the
+sequence and acknowledgement suffix.
 
     :b sh cat
     :t rename-session 'repo/feature {title}'
@@ -95,7 +98,7 @@ repeated waiting update should not.
 
     :$ cat cleared
 
-Exit should clear a pending notification after removing the pane's state,
+Exit should clear a pending notification after publishing its exit tombstone,
 without sending a notification. A subsequent attention state should notify again
 even without an intervening idle or running update.
 
@@ -181,7 +184,7 @@ notify = ["missing-notification-command"]
 
 A clear command that runs but exits unsuccessfully must also leave successful
 metadata updates intact. Log each attempt before failing to prove it was invoked
-after publishing or removing the state.
+after publishing the state or exit tombstone.
 
     :w .config/smth/smth.toml
 

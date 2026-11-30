@@ -1,0 +1,155 @@
+---
+source: crates/smth/tests/test.rs
+expression: output
+input_file: crates/smth/tests/cases/ui/acknowledged-agents.md
+---
+# Acknowledged agent indicators
+
+The fixtures cover four sessions: `pending` has an unacknowledged waiting
+agent, `seen` has an acknowledged failed agent, `mixed` has one unacknowledged
+and two acknowledged successes, and `gone` has an exited agent. Set their
+records directly: this test checks how the picker displays them, while
+`visit-attention` checks how switching acknowledges an update.
+
+The JSON query checks that `mixed` counts its one unacknowledged and two
+acknowledged successes separately, with one window needing attention.
+
+    :b jj tmux cat (available)
+    :t rename-session -t 0 runner (success)
+    :t new-session -d -s pending cat (success)
+    :t set-option -p -t pending:0.0 @smth.agent.state 'waiting 7' (success)
+    :t new-session -d -s seen cat (success)
+    :t set-option -p -t seen:0.0 @smth.agent.state 'failed 8 .' (success)
+    :t new-session -d -s mixed cat (success)
+    :t set-option -p -t mixed:0.0 @smth.agent.state 'succeeded 5' (success)
+    :t split-window -d -t mixed:0 cat (success)
+    :t set-option -p -t mixed:0.1 @smth.agent.state 'succeeded 6 .' (success)
+    :t split-window -d -t mixed:0.1 cat (success)
+    :t set-option -p -t mixed:0.2 @smth.agent.state 'succeeded 7 .' (success)
+    :t new-session -d -s gone cat (success)
+    :t set-option -p -t gone:0.0 @smth.agent.state 'exit 9' (success)
+
+    :$ smth --no-base --json --query mixed (exit: 0)
+
+```stdout
+[
+  {
+    "name": "mixed",
+    "tmux": "mixed",
+    "live": true,
+    "deletable": false,
+    "pending_deletion": false,
+    "flagged": false,
+    "tags": [],
+    "attention": [
+      "0"
+    ],
+    "agents": {
+      "succeeded": {
+        "unacknowledged": 1,
+        "acknowledged": 2
+      }
+    }
+  }
+]
+```
+
+Launch the picker and hide the preview. Only the `pending` and `mixed` sessions
+have attention pips. The acknowledged failure in `seen` and the two acknowledged
+successes in `mixed` use dimmed default text colour, both in their rows and in
+the header. The unacknowledged success stays bright green. The `gone` session
+has no agent indicator.
+
+    :t new-session -d -s ui 'smth --order=+name; cat' (success)
+    :t resize-window -t ui:0 -x 100 -y 12 (success)
+    :p ui:0.0
+    :settle -d 2s (settled)
+    :k C-p
+    :snap --color
+
+```terminal
+session:                                                                                           ┃
+  6/6 | [C-s] ↓n | [C-r] repo: none                                                ⏸ · × · ✔ · ✔ 2 ┃
+▌■ gone                                                                                            ┃
+ ■ mixed                                                                                   ✔ · ✔ 2 ┃
+ ■ pending                                                                                       ⏸ ┃
+ ■ runner                                                                                          ┃
+ ■ seen                                                                                          × ┃
+ ■ ui                                                                                              ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+ [C-x] close, [C-f] flag, [C-t] tags                                                               ┃
+```
+
+![light](acknowledged-agents.md.snap.1.light.svg)
+![dark](acknowledged-agents.md.snap.1.dark.svg)
+
+Filter to the `seen` session so its row is selected. The failure glyph stays
+dim and uses the default text colour, with no attention pip. The header still
+includes the bright and dimmed success counts from `mixed`, even though that
+session is filtered out of the list.
+
+    :t respawn-pane -k -t ui:0.0 'smth --query seen --order=+name; cat' (success)
+    :settle -d 2s (settled)
+    :k C-p
+    :snap --color
+
+```terminal
+session: seen                                                                                      ┃
+  1/6 | [C-s] ↓n | [C-r] repo: none                                                ⏸ · × · ✔ · ✔ 2 ┃
+▌■ seen                                                                                          × ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+ [C-x] close, [C-f] flag, [C-t] tags                                                               ┃
+```
+
+![light](acknowledged-agents.md.snap.2.light.svg)
+![dark](acknowledged-agents.md.snap.2.dark.svg)
+
+Publish `failed` again to pane `seen:0.0`. Its record changes from `failed 8 .`
+to `failed 9`, removing the acknowledgement. Restart the picker to load that
+update: the failure indicators in the selected row and header become bright,
+and the `seen` session has an attention pip again.
+
+    :v UI_PANE=$TMUX_PANE
+    :e TMUX_PANE=seen:0.0
+    :$ smth agent failed (exit: 0)
+    :e TMUX_PANE=$UI_PANE
+    :t show-options -pqv -t seen:0.0 @smth.agent.state (success)
+
+```
+failed 9
+```
+
+    :t respawn-pane -k -t ui:0.0 'smth --query seen --order=+name; cat' (success)
+    :settle -d 2s (settled)
+    :k C-p
+    :snap --color
+
+```terminal
+session: seen                                                                                      ┃
+  1/6 | [C-s] ↓n | [C-r] repo: none                                                ⏸ · × · ✔ · ✔ 2 ┃
+▌■ seen                                                                                          × ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+                                                                                                   ┃
+ [C-x] close, [C-f] flag, [C-t] tags                                                               ┃
+```
+
+![light](acknowledged-agents.md.snap.3.light.svg)
+![dark](acknowledged-agents.md.snap.3.dark.svg)
+
+---
+vim: set ft=markdown:

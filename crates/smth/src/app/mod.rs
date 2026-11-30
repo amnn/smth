@@ -240,13 +240,12 @@ impl App {
                 }
 
                 Some(Action::Switch(session)) => {
-                    let cwd = cwd.to_owned();
-                    let setup = ctx.setup.to_owned();
+                    let switch = self.model.switch(&session, cwd, ctx.setup);
 
                     self.bg = Some(activity::State::new(
                         Span::raw("switching").reset().yellow(),
                         async move {
-                            session.switch(&cwd, &setup).await?;
+                            switch.await?;
                             Ok(true)
                         },
                     ));

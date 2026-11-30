@@ -1,7 +1,12 @@
 # Agent lifecycle state
 
 The agent subcommand should publish each supported lifecycle state to the
-invoking tmux pane's `@smth.agent.state` user option.
+invoking tmux pane's `@smth.agent.state` user option. Exit, idle, and running
+start with an explicit zero sequence; attention publications then allocate
+sequences 1, 2, and 3.
+
+    :$ smth agent exit
+    :t show-options -pqv @smth.agent.state
 
     :$ smth agent idle
     :t show-options -pqv @smth.agent.state
@@ -20,7 +25,8 @@ invoking tmux pane's `@smth.agent.state` user option.
 
 The command should target `$TMUX_PANE`, even when it identifies a pane other
 than tmux's active pane. Save the runner's default locally, override the child
-environment for this command, then restore it for later commands.
+environment for this command, then restore it for later commands. The new pane
+starts at `waiting 1`, while the original remains `failed 3`.
 
     :t split-window -d -t 0:0
     :v DEFAULT_PANE=$TMUX_PANE
@@ -31,12 +37,14 @@ environment for this command, then restore it for later commands.
 
     :t show-options -pqv -t 0:0.0 @smth.agent.state
 
-Exiting agent tracking should remove the pane option.
+Exiting agent tracking should retain the sequence in an `exit 3` tombstone,
+which discovery treats as untracked.
 
     :$ smth agent exit
     :t show-options -pqv @smth.agent.state
 
 Unsupported actions should be rejected before tmux metadata is changed.
+Running and exit retain sequence 3; the rejected start action leaves running alone.
 
     :$ smth agent running
     :$ smth agent start

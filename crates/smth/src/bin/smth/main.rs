@@ -25,7 +25,7 @@ use smth::Context;
 use smth::Model;
 use smth::Order;
 use smth::cmd::jj;
-use smth::cmd::tmux;
+use smth::cmd::tmux::Tmux;
 use smth::config::SmthConfig;
 use smth::set_deleting;
 
@@ -311,8 +311,9 @@ struct Args {
         num_args = 0..=1,
         conflicts_with_all = ["query", "select_1", "exit_0"],
         long_help = "Ensure a session exists and switch the current tmux client to it. Creation \
-                     follows --create semantics, and an existing live target opens its first \
-                     window with a bell or agent attention. Prints the actual tmux name on success."
+                     follows --create semantics. Entry visits one unvisited agent signal or native \
+                     bell alert in window/pane order, otherwise preserving the active pane. \
+                     Prints the actual tmux name on success."
     )]
     switch: Option<Option<String>>,
 
@@ -518,7 +519,7 @@ async fn run() -> anyhow::Result<ExitCode> {
     }
 
     jj::ensure()?;
-    tmux::ensure()?;
+    Tmux::ensure()?;
 
     let cwd = env::current_dir().context("failed to resolve current working directory")?;
     let current = args.base(&cwd)?;
@@ -540,7 +541,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         Some(Action::Next(tag)) => {
             model.settle();
             if let Some(session) = model.next(*tag) {
-                session.switch(&cwd, &config.tmux.setup).await?;
+                model.switch(session, &cwd, &config.tmux.setup).await?;
                 println!("{}", session.name());
             }
             Ok(ExitCode::SUCCESS)
@@ -549,7 +550,7 @@ async fn run() -> anyhow::Result<ExitCode> {
         Some(Action::Prev(tag)) => {
             model.settle();
             if let Some(session) = model.prev(*tag) {
-                session.switch(&cwd, &config.tmux.setup).await?;
+                model.switch(session, &cwd, &config.tmux.setup).await?;
                 println!("{}", session.name());
             }
             Ok(ExitCode::SUCCESS)
@@ -603,7 +604,7 @@ async fn run() -> anyhow::Result<ExitCode> {
             if matches!(action, Some(Action::Create(_))) {
                 session.create(&cwd, &config.tmux.setup).await?;
             } else {
-                session.switch(&cwd, &config.tmux.setup).await?;
+                model.switch(&session, &cwd, &config.tmux.setup).await?;
             }
 
             println!("{}", session.name());
@@ -662,7 +663,7 @@ async fn run() -> anyhow::Result<ExitCode> {
                 if args.select_1
                     && let [session] = &matches[..]
                 {
-                    session.switch(&cwd, &config.tmux.setup).await?;
+                    model.switch(session, &cwd, &config.tmux.setup).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
 

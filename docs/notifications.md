@@ -102,8 +102,8 @@ nested `-execute` command above safe to pass as a single shell command string.
 Titles and messages have whitespace normalized and are bounded before command
 interpolation. `notification.clear` command strings can interpolate `{pane}`.
 The clear command runs on every `idle`, `running`, or `exit` update, including
-repeated updates. It runs after publishing the state, or after removing the
-pane's state on `exit`. Clearing works even when both delivery channels are
+repeated updates. It runs after publishing the state, including the sequence-
+preserving tombstone on `exit`. Clearing works even when both delivery channels are
 disabled.
 
 ## Focus detection

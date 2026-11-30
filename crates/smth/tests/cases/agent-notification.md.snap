@@ -13,6 +13,9 @@ Interpolated values must remain data through every shell level.
 Enable tmux bell monitoring and configure notification commands to append to
 files. The nested shell command records interpolated notification fields; the
 clear command records the pane's published state, exposing update ordering.
+Attention publications advance the optional sequence suffix; running, idle, and
+exit retain it. Notification decisions use lifecycle alone, ignoring both the
+sequence and acknowledgement suffix.
 
     :b sh cat (available)
     :t rename-session 'repo/feature {title}' (success)
@@ -58,7 +61,7 @@ also remain literal data.
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [running]
+%0 [running 0]
 ```
 
     :$ smth agent succeeded --title "Fix {state}" --summary "it's {pane}; safe" (exit: 0)
@@ -106,7 +109,7 @@ session: repo/feature {title}
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [running]
+%0 [running 0]
 ```
 
 After returning to a non-attention state, entering an attention state should
@@ -117,9 +120,9 @@ notify again. Every running update should also invoke the clear command.
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [running]
-%0 [running]
-%0 [running]
+%0 [running 0]
+%0 [running 5]
+%0 [running 5]
 ```
 
     :$ smth agent failed --summary second (exit: 0)
@@ -153,7 +156,7 @@ repeated waiting update should not.
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [idle]
+%0 [idle 6]
 ```
 
     :$ cat notifications (exit: 0)
@@ -175,10 +178,10 @@ session: repo/feature {title}
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [idle]
+%0 [idle 6]
 ```
 
-Exit should clear a pending notification after removing the pane's state,
+Exit should clear a pending notification after publishing its exit tombstone,
 without sending a notification. A subsequent attention state should notify again
 even without an intervening idle or running update.
 
@@ -187,7 +190,7 @@ even without an intervening idle or running update.
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 []
+%0 [exit 8]
 ```
 
     :$ cat notifications (exit: 0)
@@ -233,12 +236,12 @@ clear = [
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 []
-%0 []
-%0 [idle]
-%0 [idle]
-%0 [running]
-%0 [running]
+%0 [exit 9]
+%0 [exit 9]
+%0 [idle 9]
+%0 [idle 9]
+%0 [running 9]
+%0 [running 9]
 ```
 
     :$ smth agent waiting (exit: 0)
@@ -286,29 +289,33 @@ notify = ["missing-notification-command"]
     :t show-options -pqv @smth.agent.state (success)
 
 ```
-running
+running 10
 ```
 
     :$ smth agent waiting (exit: 0)
     :t show-options -pqv @smth.agent.state (success)
 
 ```
-waiting
+waiting 11
 ```
 
     :$ smth agent idle (exit: 0)
     :t show-options -pqv @smth.agent.state (success)
 
 ```
-idle
+idle 11
 ```
 
     :$ smth agent exit (exit: 0)
     :t show-options -pqv @smth.agent.state (success)
 
+```
+exit 11
+```
+
 A clear command that runs but exits unsuccessfully must also leave successful
 metadata updates intact. Log each attempt before failing to prove it was invoked
-after publishing or removing the state.
+after publishing the state or exit tombstone.
 
     :w .config/smth/smth.toml (written)
 
@@ -328,24 +335,28 @@ clear = [
     :t show-options -pqv @smth.agent.state (success)
 
 ```
-running
+running 11
 ```
 
     :$ smth agent idle (exit: 0)
     :t show-options -pqv @smth.agent.state (success)
 
 ```
-idle
+idle 11
 ```
 
     :$ smth agent exit (exit: 0)
     :t show-options -pqv @smth.agent.state (success)
+
+```
+exit 11
+```
     :$ cat cleared (exit: 0)
 
 ```stdout
-%0 [running]
-%0 [idle]
-%0 []
+%0 [running 11]
+%0 [idle 11]
+%0 [exit 11]
 ```
 
 ---

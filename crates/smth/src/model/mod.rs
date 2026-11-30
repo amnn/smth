@@ -3,7 +3,7 @@
 
 //! Application model for discovered sessions and derived session candidates.
 
-pub(crate) mod agent;
+pub mod agent;
 pub(crate) mod checkout;
 pub(crate) mod delete;
 pub(crate) mod order;
@@ -30,8 +30,8 @@ use futures::stream::StreamExt as _;
 use nucleo::Status;
 
 use crate::cmd::jj;
-use crate::cmd::tmux;
-use crate::model::agent::AgentState;
+use crate::cmd::tmux::SessionInfo;
+use crate::cmd::tmux::Tmux;
 use crate::model::order::Order;
 use crate::model::picker::Picker;
 use crate::model::serialize::SerializedSession;
@@ -47,10 +47,10 @@ use crate::model::session::Session;
 /// This owns the discovered session rows, the collision sets used while deriving candidate rows,
 /// and the mapping from repository paths to workspace metadata needed by workspace-aware session
 /// construction.
-///
-/// The default model is empty and does not discover sessions.
-#[derive(Default)]
 pub struct Model {
+    /// Backend owning this discovery's routing and acknowledgement state.
+    tmux: Tmux,
+
     /// Ordering shared by interactive and non-interactive matching.
     pub(crate) order: Order,
 
@@ -67,7 +67,7 @@ pub struct Model {
     checkouts: checkout::Index,
 
     /// Lifecycle state counts across all discovered sessions.
-    agents: BTreeMap<AgentState, usize>,
+    agents: agent::Summary,
 
     /// Checkout deletions selected by discovery or explicit override, with affected session counts.
     delete: Option<delete::Model>,
@@ -92,7 +92,7 @@ pub(crate) struct Snapshot<'a> {
     pub(crate) matches: &'a nucleo::Snapshot<Session>,
     pub(crate) query: &'a str,
     pub(crate) order: &'a Order,
-    pub(crate) agents: &'a BTreeMap<AgentState, usize>,
+    pub(crate) agents: &'a agent::Summary,
     pub(crate) delete: Option<&'a delete::Model>,
     pub(crate) selected: &'a mut Option<Session>,
 }
@@ -121,7 +121,11 @@ impl Model {
         query: String,
         order: Order,
     ) -> anyhow::Result<Self> {
+        let ((tmux, sessions), invoking) =
+            try_join(Tmux::discover(), Tmux::invoking_session()).await?;
+
         let mut model = Self {
+            tmux,
             order,
             picker: Picker::new(query),
             sessions: Vec::new(),
@@ -134,8 +138,7 @@ impl Model {
             workspaces: BTreeMap::new(),
         };
 
-        let ((), invoking) =
-            try_join(model.discover(globs, current), tmux::invoking_session()).await?;
+        model.populate(sessions, globs, current).await?;
 
         if let Some(invoking) = invoking {
             model.selected = model.session_by_name(&invoking).cloned();
@@ -190,7 +193,7 @@ impl Model {
                 }
 
                 // Kill the sessions that were associated with this workspace.
-                let failures: Vec<_> = join_all(names.iter().map(|name| tmux::kill_session(name)))
+                let failures: Vec<_> = join_all(names.iter().map(|name| Tmux::kill_session(name)))
                     .await
                     .into_iter()
                     .zip(names)
@@ -369,6 +372,25 @@ impl Model {
         while self.picker.refresh().running {}
     }
 
+    /// Prepare a switch using this discovery's backend snapshot, creating the session if needed.
+    /// Creation and switch failures are propagated to the caller.
+    pub fn switch(
+        &self,
+        session: &Session,
+        cwd: &Path,
+        setup: &str,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send + use<> {
+        let switch = self.tmux.switch_client(&session.name());
+        let session = session.clone();
+        let cwd = cwd.to_owned();
+        let setup = setup.to_owned();
+
+        async move {
+            session.create(&cwd, &setup).await?;
+            switch.await
+        }
+    }
+
     /// Clear the active query string.
     pub(crate) fn clear_query(&mut self) {
         self.picker.clear();
@@ -380,97 +402,9 @@ impl Model {
         globs: &[String],
         current: Option<&Path>,
     ) -> anyhow::Result<()> {
-        self.sessions.clear();
-        self.checkouts = checkout::Index::default();
-        self.agents.clear();
-        self.delete = None;
-        self.seen_tmux_names.clear();
-        self.seen_workspaces.clear();
-        self.workspaces.clear();
-
-        let mut tmux_repos = BTreeSet::new();
-
-        let tmux_sessions = tmux::sessions().await?;
-        for (name, info) in &tmux_sessions {
-            self.seen_tmux_names.insert(name.clone());
-            tmux_repos.extend(info.repo.clone());
-        }
-
-        let globbed = jj::repos(globs)?;
-        let repos = globbed
-            .iter()
-            .chain(&tmux_repos)
-            .map(PathBuf::as_path)
-            .chain(current);
-
-        // Discover workspace names and locations for the repositories found -- this is used to
-        // construct workspace-aware session names.
-        self.workspaces = workspaces(repos).await;
-
-        for (name, info) in tmux_sessions {
-            for (&state, &count) in &info.agents {
-                *self.agents.entry(state).or_default() += count;
-            }
-
-            let workspace = info
-                .repo
-                .as_ref()
-                .and_then(|repo| self.workspace_name(repo))
-                .map(str::to_owned);
-
-            let session = LiveKind::new(name, workspace, info);
-            self.sessions.push(session.into());
-        }
-
-        // Add an entry for every repo found, as long as it's not already associated with a
-        // live tmux session.
-        for repo in globbed {
-            if tmux_repos.contains(&repo) {
-                continue;
-            }
-
-            let session = if let Some(Some(workspace)) = self.workspaces.get(&repo) {
-                self.repo_session(
-                    workspace.name.as_deref(),
-                    existing_default(workspace).unwrap_or(&repo).to_owned(),
-                    repo.to_owned(),
-                )
-            } else {
-                self.repo_session(None, repo.to_owned(), repo.to_owned())
-            };
-
-            self.sessions.push(session);
-        }
-
-        // Attach information about workspaces seen, to help disambiguate future new workspaces
-        // created by the tool.
-        for (root, workspace) in &self.workspaces {
-            let Some(workspace) = workspace else {
-                continue;
-            };
-
-            let root = existing_default(workspace).unwrap_or(root);
-            let name = workspace.name.as_deref().unwrap_or(jj::DEFAULT_WORKSPACE);
-
-            self.seen_workspaces
-                .entry(root.to_owned())
-                .or_default()
-                .insert(name.to_owned());
-        }
-
-        let pending_deletions = join_all(self.sessions.iter().map(Session::repo_pending_deletion))
-            .await
-            .into_iter()
-            .flatten()
-            .map(Path::to_owned)
-            .collect();
-
-        self.checkouts = checkout::Index::new(&self.sessions);
-        self.delete = delete::Model::new(pending_deletions, &self.checkouts);
-        self.picker.reset();
-        self.picker.inject(self.sessions.clone());
-
-        Ok(())
+        let (tmux, sessions) = Tmux::discover().await?;
+        self.tmux = tmux;
+        self.populate(sessions, globs, current).await
     }
 
     /// Whether the `path` is staged for deletion.
@@ -625,6 +559,105 @@ impl Model {
         session.into()
     }
 
+    /// Rebuild session rows and derived state from discovery metadata, preserving the query.
+    /// Repository discovery errors propagate to the caller.
+    async fn populate(
+        &mut self,
+        sessions: BTreeMap<String, SessionInfo>,
+        globs: &[String],
+        current: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        self.sessions.clear();
+        self.checkouts = checkout::Index::default();
+        self.agents.clear();
+        self.delete = None;
+        self.seen_tmux_names.clear();
+        self.seen_workspaces.clear();
+        self.workspaces.clear();
+
+        let mut tmux_repos = BTreeSet::new();
+        for (name, info) in &sessions {
+            self.seen_tmux_names.insert(name.clone());
+            tmux_repos.extend(info.repo.clone());
+        }
+
+        let globbed = jj::repos(globs)?;
+        let repos = globbed
+            .iter()
+            .chain(&tmux_repos)
+            .map(PathBuf::as_path)
+            .chain(current);
+
+        // Discover workspace names and locations for the repositories found -- this is used to
+        // construct workspace-aware session names.
+        self.workspaces = workspaces(repos).await;
+
+        for (name, info) in sessions {
+            for (&state, &count) in &info.agents {
+                *self.agents.entry(state).or_default() += count;
+            }
+
+            let workspace = info
+                .repo
+                .as_ref()
+                .and_then(|repo| self.workspace_name(repo))
+                .map(str::to_owned);
+
+            let session = LiveKind::new(name, workspace, info);
+            self.sessions.push(session.into());
+        }
+
+        // Add an entry for every repo found, as long as it's not already associated with a
+        // live tmux session.
+        for repo in globbed {
+            if tmux_repos.contains(&repo) {
+                continue;
+            }
+
+            let session = if let Some(Some(workspace)) = self.workspaces.get(&repo) {
+                self.repo_session(
+                    workspace.name.as_deref(),
+                    existing_default(workspace).unwrap_or(&repo).to_owned(),
+                    repo.to_owned(),
+                )
+            } else {
+                self.repo_session(None, repo.to_owned(), repo.to_owned())
+            };
+
+            self.sessions.push(session);
+        }
+
+        // Attach information about workspaces seen, to help disambiguate future new workspaces
+        // created by the tool.
+        for (root, workspace) in &self.workspaces {
+            let Some(workspace) = workspace else {
+                continue;
+            };
+
+            let root = existing_default(workspace).unwrap_or(root);
+            let name = workspace.name.as_deref().unwrap_or(jj::DEFAULT_WORKSPACE);
+
+            self.seen_workspaces
+                .entry(root.to_owned())
+                .or_default()
+                .insert(name.to_owned());
+        }
+
+        let pending_deletions = join_all(self.sessions.iter().map(Session::repo_pending_deletion))
+            .await
+            .into_iter()
+            .flatten()
+            .map(Path::to_owned)
+            .collect();
+
+        self.checkouts = checkout::Index::new(&self.sessions);
+        self.delete = delete::Model::new(pending_deletions, &self.checkouts);
+        self.picker.reset();
+        self.picker.inject(self.sessions.clone());
+
+        Ok(())
+    }
+
     /// Construct a session for an existing repository checkout.
     fn repo_session(&self, workspace: Option<&str>, default: PathBuf, path: PathBuf) -> Session {
         let mut session = RepoKind::new(workspace, default, path);
@@ -650,7 +683,10 @@ impl Model {
             .agents()
             .into_iter()
             .flatten()
-            .map(|(state, count)| (state.value(), *count))
+            .filter_map(|(state, counts)| {
+                let counts = serialize::AgentCounts::new(*counts)?;
+                Some((state.value(), counts))
+            })
             .collect();
 
         SerializedSession {
@@ -789,6 +825,8 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use crate::cmd::tmux;
+
     use super::*;
 
     /// Assert result names at the call site after background matching completes.
@@ -800,9 +838,26 @@ mod tests {
         }};
     }
 
+    /// Construct an empty model fixture without discovering sessions or invoking tmux.
+    fn empty() -> Model {
+        Model {
+            tmux: Tmux::empty_for_test(),
+            order: Order::default(),
+            picker: Picker::default(),
+            sessions: Vec::new(),
+            selected: None,
+            checkouts: checkout::Index::default(),
+            agents: BTreeMap::new(),
+            delete: None,
+            seen_tmux_names: BTreeSet::new(),
+            seen_workspaces: BTreeMap::new(),
+            workspaces: BTreeMap::new(),
+        }
+    }
+
     /// Seed equal-recency live sessions in the specified discovery order.
     fn ordering_model(names: &[&str]) -> Model {
-        let model = Model::default();
+        let model = empty();
         model.picker.inject(names.iter().map(|name| {
             LiveKind::new(
                 (*name).to_owned(),
@@ -848,7 +903,7 @@ mod tests {
                     .into()
                 })
                 .collect(),
-            ..Model::default()
+            ..empty()
         };
 
         model.picker.inject(model.sessions.clone());
@@ -935,15 +990,6 @@ mod tests {
         assert_matches!(model, ["zaz", "a"]);
     }
 
-    #[test]
-    fn default_model_is_empty() {
-        let model = Model::default();
-
-        assert!(model.picker.query().is_empty());
-        assert!(model.matches().is_empty());
-        assert!(model.sessions_for_query(None, Path::new(".")).is_empty());
-    }
-
     /// Explicit paths must resolve to named workspace metadata before any deletion is attempted.
     #[tokio::test]
     async fn delete_rejects_unknown_and_default_checkouts() {
@@ -958,7 +1004,7 @@ mod tests {
                     default: None,
                 }),
             )]),
-            ..Model::default()
+            ..empty()
         };
 
         for path in [temp.path().join("unknown"), default.clone()] {
@@ -979,7 +1025,7 @@ mod tests {
         let path = temp.path().to_owned();
         fs::create_dir(path.join(".jj")).unwrap();
         let marker = path.join(".jj").join(delete::MARKER);
-        let mut model = Model::default();
+        let mut model = empty();
 
         model.toggle_delete(&path).await.unwrap();
         assert!(marker.exists());
@@ -1040,7 +1086,7 @@ mod tests {
             checkouts: checkout::Index::new(&sessions),
             sessions,
             workspaces,
-            ..Model::default()
+            ..empty()
         }
     }
 
@@ -1056,7 +1102,7 @@ mod tests {
             ("a\\b", "a-b"),
             ("...", "1"),
         ] {
-            let mut model = Model::default();
+            let mut model = empty();
             let session = model
                 .session_for_request(Some(temp.path()), None, Some(name), jj::DEFAULT_BASE_REVSET)
                 .unwrap();
@@ -1089,7 +1135,7 @@ mod tests {
             Some("/absolute"),
             Some("nul\0"),
         ] {
-            let mut model = Model::default();
+            let mut model = empty();
             assert!(
                 model
                     .session_for_request(Some(temp.path()), None, name, jj::DEFAULT_BASE_REVSET)
@@ -1111,7 +1157,7 @@ mod tests {
     #[test]
     fn new_repo_session_disambiguates_existing_session() {
         let temp = tempdir().unwrap();
-        let mut model = Model::default();
+        let mut model = empty();
         let existing: Session = LiveKind::new(
             "project".to_owned(),
             None,
@@ -1153,7 +1199,7 @@ mod tests {
         fs::create_dir(temp.path().join("project")).unwrap();
 
         for name in ["project", "project/", "project/."] {
-            let mut model = Model::default();
+            let mut model = empty();
             model.seen_tmux_names.insert("project~1".to_owned());
 
             let error = model
@@ -1178,7 +1224,7 @@ mod tests {
     #[test]
     fn new_repo_session_requires_empty_context() {
         let temp = tempdir().unwrap();
-        let model = Model::default();
+        let model = empty();
 
         let error = model
             .session_for_request(
@@ -1190,6 +1236,38 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.to_string(), "repo creation requires no base");
+    }
+
+    /// Repopulation replaces session rows and collision names while retaining the active query.
+    #[tokio::test]
+    async fn populate_replaces_sessions_and_preserves_query() {
+        let mut model = empty();
+        model.picker = Picker::new("work".to_owned());
+
+        model
+            .populate(
+                BTreeMap::from([("work-before".to_owned(), SessionInfo::default())]),
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_matches!(model, ["work-before"]);
+
+        model
+            .populate(
+                BTreeMap::from([("work-after".to_owned(), SessionInfo::default())]),
+                &[],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(model.picker.query(), "work");
+        assert_matches!(model, ["work-after"]);
+        assert_eq!(
+            model.seen_tmux_names,
+            BTreeSet::from(["work-after".to_owned()])
+        );
     }
 
     #[test]
@@ -1212,7 +1290,7 @@ mod tests {
             for root in [existing, temp.path().join("missing")] {
                 let mut model = Model {
                     seen_tmux_names: sessions.iter().map(|s| (*s).to_owned()).collect(),
-                    ..Model::default()
+                    ..empty()
                 };
 
                 let requested = model
@@ -1241,7 +1319,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let base = temp.path().join("repo");
         let repo = Repo::new(base.clone());
-        let mut model = Model::default();
+        let mut model = empty();
         assert!(
             model
                 .sessions_for_query(Some(&repo), temp.path())
@@ -1304,7 +1382,7 @@ mod tests {
                 BTreeSet::from([first, second.clone()]),
                 &checkout::Index::default(),
             ),
-            ..Model::default()
+            ..empty()
         };
 
         assert!(model.reset_delete().await.is_err());
@@ -1329,7 +1407,7 @@ mod tests {
                 BTreeSet::from([first.clone(), second.clone(), temp.path().join("missing")]),
                 &checkout::Index::default(),
             ),
-            ..Model::default()
+            ..empty()
         };
 
         model.reset_delete().await.unwrap();

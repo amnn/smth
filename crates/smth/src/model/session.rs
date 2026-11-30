@@ -3,7 +3,6 @@
 
 //! Session domain model.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -17,7 +16,8 @@ use futures::future::join_all;
 
 use crate::cmd::jj;
 use crate::cmd::tmux;
-use crate::model::agent::AgentState;
+use crate::cmd::tmux::Tmux;
+use crate::model::agent;
 use crate::model::delete;
 use crate::model::picker::Pickable;
 use crate::model::tag::Tag;
@@ -54,7 +54,7 @@ pub(crate) struct LiveKind {
     name: String,
     repo: Option<PathBuf>,
     workspace: Option<String>,
-    agents: BTreeMap<AgentState, usize>,
+    agents: agent::Summary,
     alerts: BTreeSet<String>,
     flagged: bool,
     tags: Tags,
@@ -180,7 +180,7 @@ impl Session {
     /// Returns an error if this session is not live or updating tmux fails.
     pub async fn set_tag(&self, tag: Tag, enabled: bool) -> anyhow::Result<()> {
         ensure!(self.is_live(), "session is not live");
-        tmux::set_tag(&self.name(), tag, enabled).await
+        Tmux::set_tag(&self.name(), tag, enabled).await
     }
 
     /// Apply changed memberships concurrently relative to this live session snapshot.
@@ -201,12 +201,6 @@ impl Session {
         join_all(writes).await.into_iter().collect()
     }
 
-    /// Switch the current tmux client to this session, creating the session first if needed.
-    pub async fn switch(&self, cwd: &Path, setup: &str) -> anyhow::Result<()> {
-        self.create(cwd, setup).await?;
-        tmux::switch_client(&self.switch_target()).await
-    }
-
     /// Return tag memberships for live sessions only.
     pub fn tags(&self) -> Option<Tags> {
         match &self.0 {
@@ -224,7 +218,7 @@ impl Session {
     }
 
     /// Return lifecycle state counts for agents in this live session.
-    pub(crate) fn agents(&self) -> Option<&BTreeMap<AgentState, usize>> {
+    pub(crate) fn agents(&self) -> Option<&agent::Summary> {
         match &self.0 {
             Kind::Live(kind) => Some(&kind.agents),
             Kind::New(_) | Kind::Repo(_) => None,
@@ -281,20 +275,6 @@ impl Session {
         }
     }
 
-    /// Return the tmux target for switching to this session.
-    fn switch_target(&self) -> String {
-        let session = self.name();
-        let Kind::Live(LiveKind { alerts, .. }) = &self.0 else {
-            return session;
-        };
-
-        if let Some(window) = alerts.first() {
-            format!("{session}:{window}")
-        } else {
-            session
-        }
-    }
-
     /// Return this session's verified named-workspace checkout and exact jj workspace name.
     fn workspace(&self) -> Option<(&Path, &str)> {
         match &self.0 {
@@ -331,7 +311,7 @@ impl LiveKind {
 
     /// Close the live tmux session without deleting any attached workspace.
     async fn close(&self) -> anyhow::Result<()> {
-        tmux::kill_session(&self.name).await
+        Tmux::kill_session(&self.name).await
     }
 
     fn name(&self) -> String {
@@ -344,7 +324,7 @@ impl LiveKind {
 
     /// Set the persistent tmux user option that stores this session's manual flag.
     async fn set_flag(&self, flagged: bool) -> anyhow::Result<()> {
-        tmux::set_flag(&self.name, flagged).await
+        Tmux::set_flag(&self.name, flagged).await
     }
 
     /// Toggle the persistent tmux user option that stores this session's manual flag.
@@ -415,13 +395,13 @@ impl NewKind {
         };
 
         self.ensure_checkout().await?;
-        tmux::new_session(&target, &cwd).await?;
+        Tmux::new_session(&target, &cwd).await?;
 
         if let Some(repo) = self.repo() {
-            tmux::set_option(&target, TMUX_REPO_OPTION, &repo).await?;
+            Tmux::set_option(&target, TMUX_REPO_OPTION, &repo).await?;
         }
 
-        tmux::run_shell(&format!("{target}:0"), &cwd, setup).await
+        Tmux::run_shell(&format!("{target}:0"), &cwd, setup).await
     }
 
     /// The tmux session name for the new session.
@@ -525,9 +505,9 @@ impl RepoKind {
     /// Ensure the tmux session for this repository checkout exists.
     async fn ensure_tmux(&self, setup: &str) -> anyhow::Result<()> {
         let target = self.name();
-        tmux::new_session(&target, &self.path).await?;
-        tmux::set_option(&target, TMUX_REPO_OPTION, &self.path).await?;
-        tmux::run_shell(&format!("{target}:0"), &self.path, setup).await
+        Tmux::new_session(&target, &self.path).await?;
+        Tmux::set_option(&target, TMUX_REPO_OPTION, &self.path).await?;
+        Tmux::run_shell(&format!("{target}:0"), &self.path, setup).await
     }
 
     /// The tmux session name for a session attached to this existing repo/workspace.
@@ -655,6 +635,7 @@ fn session_name(base: Option<&Path>, name: Option<&str>, suffix: Option<&str>) -
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::collections::hash_map::RandomState;
     use std::fs;
     use std::hash::BuildHasher as _;
@@ -739,7 +720,13 @@ mod tests {
         let original = live("project", Some("project".into()));
         let mut updated = original.clone();
         updated.workspace = Some("feature".to_owned());
-        updated.agents.insert(AgentState::Running, 2);
+        updated.agents.insert(
+            agent::State::Running,
+            agent::Counts {
+                unacknowledged: 2,
+                acknowledged: 0,
+            },
+        );
         updated.alerts.insert("window".to_owned());
         updated.flagged = true;
         updated.tags.set("a".parse().unwrap(), true);
