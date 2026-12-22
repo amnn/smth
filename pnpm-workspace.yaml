@@ -8,3 +8,7 @@ allowBuilds:
   "@google/genai": false
   esbuild: true
   protobufjs: false
+
+overrides:
+  minimatch@11.0.9: "11.0.10"
+  semver@7.8.5: "7.8.6"
